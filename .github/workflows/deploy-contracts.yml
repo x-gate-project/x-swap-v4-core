@@ -4,6 +4,8 @@ run-name: Deploy contracts to ${{ inputs.environment }} environment by @${{ gith
 # Deploys the Uniswap v4 PoolManager to Japan Open Chain.
 # Environments: test = JOC testnet (10081), stage / prod = JOC mainnet (81).
 # Secrets per environment: PRIVATE_KEY, JSON_RPC_URL, OWNER_ADDRESS (the PoolManager owner).
+# stage / prod are refused before 2027-06-15, the BUSL-1.1 Change Date of v4-core
+# (x-gate-project/x-swap-ui-v2#122).
 
 on:
   workflow_dispatch:
@@ -31,6 +33,18 @@ jobs:
       OWNER_ADDRESS: ${{ secrets.OWNER_ADDRESS }}
       DEPLOY_ENV: ${{ inputs.environment }}
     steps:
+      - name: Check the v4-core license allows this environment
+        if: ${{ inputs.environment != 'test' }}
+        run: |
+          # v4-core is BUSL-1.1: no production use before its Change Date unless a grant covers us.
+          # Decision in x-gate-project/x-swap-ui-v2#122: deploy to JOC mainnet only from the Change Date.
+          change_date=2027-06-15
+          today=$(date -u +%F)
+          if [[ "$today" < "$change_date" ]]; then
+            echo "::error::v4-core is BUSL-1.1 until $change_date. $DEPLOY_ENV (JOC mainnet) deploys wait for that date, see x-gate-project/x-swap-ui-v2#122."
+            exit 1
+          fi
+
       - name: Checkout code
         uses: actions/checkout@v4
         with:
