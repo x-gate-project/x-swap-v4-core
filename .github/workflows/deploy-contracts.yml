@@ -1,0 +1,115 @@
+name: Deploy contracts
+run-name: Deploy contracts to ${{ inputs.environment }} environment by @${{ github.actor }}
+
+# Deploys the Uniswap v4 PoolManager to Japan Open Chain.
+# Environments:
+#   test         = JOC sandbox (chain 1337). JOC testnet 10081 runs Geth 1.11.6 without Cancun
+#                  opcodes (x-gate-project/x-swap-ui-v2#114); the sandbox runs Geth 1.16.8 with them.
+#   stage / prod = JOC mainnet (81).
+# Secrets per environment: PRIVATE_KEY, OWNER_ADDRESS (the PoolManager owner), and JSON_RPC_URL for
+# stage / prod. test uses the public sandbox RPC below.
+# stage / prod are refused before 2027-06-15, the BUSL-1.1 Change Date of v4-core
+# (x-gate-project/x-swap-ui-v2#122).
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Select deployment environment"
+        required: true
+        default: test
+        type: choice
+        options:
+          - test
+          - stage
+          - prod
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy PoolManager (${{ inputs.environment }})
+    environment: ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    env:
+      RPC_URL: ${{ inputs.environment == 'test' && 'https://rpc-1.sandbox1.japanopenchain.org:8545/' || secrets.JSON_RPC_URL }}
+      OWNER_ADDRESS: ${{ secrets.OWNER_ADDRESS }}
+      DEPLOY_ENV: ${{ inputs.environment }}
+    steps:
+      - name: Check the v4-core license allows this environment
+        if: ${{ inputs.environment != 'test' }}
+        run: |
+          # v4-core is BUSL-1.1: no production use before its Change Date unless a grant covers us.
+          # Decision in x-gate-project/x-swap-ui-v2#122: deploy to JOC mainnet only from the Change Date.
+          change_date=2027-06-15
+          today=$(date -u +%F)
+          if [[ "$today" < "$change_date" ]]; then
+            echo "::error::v4-core is BUSL-1.1 until $change_date. $DEPLOY_ENV (JOC mainnet) deploys wait for that date, see x-gate-project/x-swap-ui-v2#122."
+            exit 1
+          fi
+
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.3.6
+
+      - name: Check chain id and Cancun support
+        run: |
+          case "$DEPLOY_ENV" in
+            # 1337 is also the Hardhat/Anvil local default; the RPC URL above pins the sandbox.
+            test) expected=1337 ;;
+            stage|prod) expected=81 ;;
+            *) echo "::error::Unknown environment $DEPLOY_ENV"; exit 1 ;;
+          esac
+          chain_id=$(cast chain-id --rpc-url "$RPC_URL")
+          if [ "$chain_id" != "$expected" ]; then
+            echo "::error::RPC points at chain $chain_id, expected $expected for $DEPLOY_ENV"
+            exit 1
+          fi
+          # Uniswap v4 needs transient storage (EIP-1153). This init code runs
+          # PUSH1 1, PUSH1 0, TSTORE, PUSH1 0, TLOAD and returns the loaded word.
+          if ! cast call --rpc-url "$RPC_URL" --create 0x600160005d60005c60005260206000f3 > /dev/null; then
+            echo "::error::Chain $chain_id does not support Cancun opcodes (TSTORE/TLOAD). Uniswap v4 cannot be deployed there."
+            exit 1
+          fi
+          echo "Chain $chain_id supports Cancun"
+
+      - name: Compile contracts
+        run: forge build
+
+      - name: Deploy PoolManager
+        env:
+          PRIVATE_KEY: ${{ secrets.PRIVATE_KEY }}
+        run: |
+          forge script script/DeployPoolManager.s.sol:DeployPoolManager \
+            --rpc-url "$RPC_URL" \
+            --private-key "0x${PRIVATE_KEY#0x}" \
+            --broadcast \
+            --slow
+
+      - name: Write deployed addresses to the job summary
+        if: success()
+        run: |
+          chain_id=$(cast chain-id --rpc-url "$RPC_URL")
+          {
+            echo "### Deployed to chain $chain_id ($DEPLOY_ENV)"
+            echo
+            echo "| Contract | Address |"
+            echo "|---|---|"
+            jq -r '.transactions[] | select(.transactionType == "CREATE" or .transactionType == "CREATE2") | "| \(.contractName) | `\(.contractAddress)` |"' \
+              "broadcast/DeployPoolManager.s.sol/$chain_id/run-latest.json"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload broadcast files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: broadcast-${{ inputs.environment }}
+          path: broadcast/
+          if-no-files-found: ignore
