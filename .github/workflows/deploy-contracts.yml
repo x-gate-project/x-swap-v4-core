@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       environment:
-        description: 'Select deployment environment'
+        description: "Select deployment environment"
         required: true
         default: test
         type: choice
