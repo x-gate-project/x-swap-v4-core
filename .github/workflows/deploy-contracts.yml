@@ -87,9 +87,14 @@ jobs:
         env:
           PRIVATE_KEY: ${{ secrets.PRIVATE_KEY }}
         run: |
+          # forge estimates the tip from eth_feeHistory, which falls to 1 wei on chains with empty
+          # blocks (the sandbox), and the sealer never includes such txs. Use the node's suggestion.
+          priority_fee=$(cast to-dec "$(cast rpc --rpc-url "$RPC_URL" eth_maxPriorityFeePerGas | tr -d '"')")
+          echo "Priority fee: $priority_fee wei"
           forge script script/DeployPoolManager.s.sol:DeployPoolManager \
             --rpc-url "$RPC_URL" \
             --private-key "0x${PRIVATE_KEY#0x}" \
+            --priority-gas-price "$priority_fee" \
             --broadcast \
             --slow
 
