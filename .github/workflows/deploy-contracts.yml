@@ -2,8 +2,12 @@ name: Deploy contracts
 run-name: Deploy contracts to ${{ inputs.environment }} environment by @${{ github.actor }}
 
 # Deploys the Uniswap v4 PoolManager to Japan Open Chain.
-# Environments: test = JOC testnet (10081), stage / prod = JOC mainnet (81).
-# Secrets per environment: PRIVATE_KEY, JSON_RPC_URL, OWNER_ADDRESS (the PoolManager owner).
+# Environments:
+#   test         = JOC sandbox (chain 1337). JOC testnet 10081 runs Geth 1.11.6 without Cancun
+#                  opcodes (x-gate-project/x-swap-ui-v2#114); the sandbox runs Geth 1.16.8 with them.
+#   stage / prod = JOC mainnet (81).
+# Secrets per environment: PRIVATE_KEY, OWNER_ADDRESS (the PoolManager owner), and JSON_RPC_URL for
+# stage / prod. test uses the public sandbox RPC below.
 # stage / prod are refused before 2027-06-15, the BUSL-1.1 Change Date of v4-core
 # (x-gate-project/x-swap-ui-v2#122).
 
@@ -29,7 +33,7 @@ jobs:
     environment: ${{ inputs.environment }}
     runs-on: ubuntu-latest
     env:
-      RPC_URL: ${{ secrets.JSON_RPC_URL }}
+      RPC_URL: ${{ inputs.environment == 'test' && 'https://rpc-1.sandbox1.japanopenchain.org:8545/' || secrets.JSON_RPC_URL }}
       OWNER_ADDRESS: ${{ secrets.OWNER_ADDRESS }}
       DEPLOY_ENV: ${{ inputs.environment }}
     steps:
@@ -58,13 +62,14 @@ jobs:
       - name: Check chain id and Cancun support
         run: |
           case "$DEPLOY_ENV" in
-            test) expected=10081 ;;
+            # 1337 is also the Hardhat/Anvil local default; the RPC URL above pins the sandbox.
+            test) expected=1337 ;;
             stage|prod) expected=81 ;;
             *) echo "::error::Unknown environment $DEPLOY_ENV"; exit 1 ;;
           esac
           chain_id=$(cast chain-id --rpc-url "$RPC_URL")
           if [ "$chain_id" != "$expected" ]; then
-            echo "::error::JSON_RPC_URL points at chain $chain_id, expected $expected for $DEPLOY_ENV"
+            echo "::error::RPC points at chain $chain_id, expected $expected for $DEPLOY_ENV"
             exit 1
           fi
           # Uniswap v4 needs transient storage (EIP-1153). This init code runs
